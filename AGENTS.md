@@ -7,7 +7,7 @@ platform (LearnOpenGL-derived) that has evolved into a **script-driven engine**:
 game logic lives in `.hv` (Havel) scripts, the C++ side provides GLFW/OpenGL
 rendering, an object/camera binding surface, and the per-frame loop.
 
-Single executable target `GameEngine` → `bin/GameEngine`. Vendored deps
+Single executable target `GemGL` → `bin/GemGL`. Vendored deps
 (`include_libs/`: ImGui, glad, stb, tinyexpr, glm).
 
 ## Architecture & Data Flow
@@ -121,13 +121,13 @@ cd havel && ./build.sh 6 build && cd ..
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
 
 # 3. Run (from repo root so ResourceManager finds assets; bin/ has copies):
-./bin/GameEngine                 # solar-system scene (default)
-./bin/GameEngine pong            # 2D scripted Pong
-./bin/GameEngine snake           # 2D scripted Snake
-./bin/GameEngine fps             # 3D scripted FPS demo
-./bin/GameEngine 3d | --models   # demo scenes
-./bin/GameEngine --graph         # graphing app
-./bin/GameEngine --script-test   # run scripts/test.hv, exit
+./bin/GemGL                 # solar-system scene (default)
+./bin/GemGL pong            # 2D scripted Pong
+./bin/GemGL snake           # 2D scripted Snake
+./bin/GemGL fps             # 3D scripted FPS demo
+./bin/GemGL 3d | --models   # demo scenes
+./bin/GemGL --graph         # graphing app
+./bin/GemGL --script-test   # run scripts/test.hv, exit
 ```
 
 Useful CMake options: `-DENABLE_HAVEL_LANG=OFF` (skip Havel libs — some scripts
@@ -211,10 +211,10 @@ gtest/Catch/doctest, no CI config.
 each affected mode and inspect the window plus terminal output:
 
 ```bash
-./build.sh && ./bin/GameEngine pong      # 2D scripted path
-./bin/GameEngine fps                     # 3D scripted path
-./bin/GameEngine                         # Game3D demo pipeline
-./bin/GameEngine --graph                 # graph path
+./build.sh && ./bin/GemGL pong      # 2D scripted path
+./bin/GemGL fps                     # 3D scripted path
+./bin/GemGL                         # Game3D demo pipeline
+./bin/GemGL --graph                 # graph path
 ```
 
 Regression-relevant touch points: reflection/mirror/skybox toggles

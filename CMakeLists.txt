@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28.1)
 
 # Define project name and output executable name
-set(PROJECT_NAME "GameEngine")
+set(PROJECT_NAME "GemGL")
 set(EXECUTABLE_NAME "${PROJECT_NAME}")
 
 project(${PROJECT_NAME}
@@ -60,8 +60,6 @@ if(Qt6_FOUND)
 endif()
 
 set(HAVEL_SOURCES "")
-# ==============================================================================
-set(HAVEL_SOURCES "")
 if(ENABLE_HAVEL_LANG)
     # Find pre-built Havel libraries
     set(HAVEL_BUILD_DIR "${HAVEL_ROOT}/build-debug")
@@ -72,24 +70,49 @@ if(ENABLE_HAVEL_LANG)
     set(HAVEL_MODULES_LIB "${HAVEL_BUILD_DIR}/libhavel_modules.a")
     set(HAVEL_GUI_LIB "${HAVEL_BUILD_DIR}/libhavel_gui.a")
     set(HAVEL_EXT_RUNTIME_LIB "${HAVEL_BUILD_DIR}/libhavel_extension_runtime.a")
-    
+
     # Verify libraries exist
-    if(NOT EXISTS "${HAVEL_CORE_LIB}")
-        message(FATAL_ERROR "Havel core library not found: ${HAVEL_CORE_LIB}. Run: cd havel && ./build.sh 6 build")
-    endif()
-    
-    # Set libraries to link (order matters: lang depends on core)
+    foreach(_lib "${HAVEL_CORE_LIB}" "${HAVEL_LANG_LIB}" "${HAVEL_GUI_LIB}" "${HAVEL_EXT_RUNTIME_LIB}")
+        if(NOT EXISTS "${_lib}")
+            message(FATAL_ERROR "Havel library not found: ${_lib}. Run: cd havel && ./build.sh 6 build")
+        endif()
+    endforeach()
+
+    # libhavel_modules.a only exists when Havel was built with
+    # ENABLE_MODULE_PLUGINS=OFF; otherwise host modules are .so plugins under
+    # havel/build-<type>/modules/ and there is no static archive to link.
     set(HAVEL_LIBRARIES
         "${HAVEL_LANG_LIB}"
         "${HAVEL_CORE_LIB}"
-        "${HAVEL_MODULES_LIB}"
-        "${HAVEL_GUI_LIB}"
-        "${HAVEL_EXT_RUNTIME_LIB}"
     )
+    if(EXISTS "${HAVEL_MODULES_LIB}")
+        list(INSERT HAVEL_LIBRARIES 2 "${HAVEL_MODULES_LIB}")
+    else()
+        message(STATUS "  Modules lib: not present (modules built as plugins), skipping")
+    endif()
+    if(EXISTS "${HAVEL_GUI_LIB}")
+        list(APPEND HAVEL_LIBRARIES "${HAVEL_GUI_LIB}")
+    endif()
+    if(EXISTS "${HAVEL_EXT_RUNTIME_LIB}")
+        list(APPEND HAVEL_LIBRARIES "${HAVEL_EXT_RUNTIME_LIB}")
+    endif()
+    # Some Havel builds emit a second archive (lang_core) holding shared
+    # runtime support (EventQueue, Scheduler, Fiber); link it when present.
+    if(EXISTS "${HAVEL_BUILD_DIR}/libhavel_lang_core.a")
+        list(APPEND HAVEL_LIBRARIES "${HAVEL_BUILD_DIR}/libhavel_lang_core.a")
+    endif()
+    # The Havel archives reference each other's symbols cyclically (core pulls
+    # in the generated Wayland protocol objects and vice versa), so they must
+    # be linked as a single group rather than a flat list.
+    if(EXISTS "${HAVEL_BUILD_DIR}/libwayland-protos.a")
+        list(APPEND HAVEL_LIBRARIES "${HAVEL_BUILD_DIR}/libwayland-protos.a")
+    endif()
+    string(REPLACE ";" " " HAVEL_LINK_GROUP
+        "-Wl,--start-group ${HAVEL_LIBRARIES} -Wl,--end-group")
     
     # Additional required system libraries for Havel (Havel core has Qt dependencies)
-    set(HAVEL_SYSTEM_LIBS dl pthread stdc++fs Xfixes Xrandr Xinerama Xcomposite Xtst Xi ncurses dbus-1 pcre2-8 pcre2-16 tesseract leptonica crypto ssl m ffi Qt6::Core Qt6::Widgets Qt6::Gui)
-    
+    set(HAVEL_SYSTEM_LIBS dl pthread stdc++fs Xfixes Xrandr Xinerama Xcomposite Xtst Xi xkbcommon wayland-client wayland-cursor pipewire-0.3 asound fmt ncurses dbus-1 pcre2-8 pcre2-16 tesseract leptonica crypto ssl m ffi Qt6::Core Qt6::Widgets Qt6::Gui)
+
     message(STATUS "Havel Language: ENABLED")
     message(STATUS "  Core lib: ${HAVEL_CORE_LIB}")
     message(STATUS "  Lang lib: ${HAVEL_LANG_LIB}")
@@ -148,6 +171,9 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_ROOT}/src>
     $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_ROOT}/include>
     $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_ROOT}/src/havel-lang>
+    $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_ROOT}/src/include>
+    $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_ROOT}/src>
+    $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_BUILD_DIR}>
     $<$<BOOL:${OpenCV_FOUND}>:${OpenCV_INCLUDE_DIRS}>
 )
 
@@ -159,7 +185,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     dl
     pthread
     X11
-    $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_LIBRARIES}>
+    $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_LINK_GROUP}>
     $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_SYSTEM_LIBS}>
     $<$<BOOL:${OpenCV_FOUND}>:${OpenCV_LIBS}>
 )
@@ -197,26 +223,15 @@ foreach(DIR ${DIRECTORIES_TO_COPY})
 endforeach()
 
 # Add commands to copy resource directories
-add_custom_command(
-    TARGET GameEngine POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${CMAKE_SOURCE_DIR}/shaders
-    ${CMAKE_BINARY_DIR}/shaders
-)
-
-add_custom_command(
-    TARGET GameEngine POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${CMAKE_SOURCE_DIR}/models
-    ${CMAKE_BINARY_DIR}/models
-)
-
-add_custom_command(
-    TARGET GameEngine POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-    ${CMAKE_SOURCE_DIR}/textures
-    ${CMAKE_BINARY_DIR}/textures
-)
-
 # Print message during build
 message(STATUS "Resource directories will be copied to build directory")
+foreach(_dir models)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/${_dir}")
+        add_custom_command(
+            TARGET ${PROJECT_NAME} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${CMAKE_SOURCE_DIR}/${_dir}
+            ${CMAKE_BINARY_DIR}/${_dir}
+        )
+    endif()
+endforeach()

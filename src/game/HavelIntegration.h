@@ -37,11 +37,15 @@ public:
     std::string getLastError() const;
     void registerFunction(const std::string& name, 
         std::function<std::string(const std::vector<std::string>&)> fn);
-    void setGameEngineContext(void* gameEngine);
+    void setGameContext(void* game);
     void shutdown();
     void registerDefaultBindings();
     void registerRuntimeBindings(GameRuntime* rt);
     void registerRuntime3DBindings(GameRuntime3D* rt3d);
+    // Drives the frame loop whose implementation lives in the
+    // runtime_run/runtime_run3d C++ bindings (they call back into the
+    // script's init/input/update/render). Returns false if not initialized.
+    bool runRuntime(bool is3D);
     bool reload(const std::string& filepath);
 
     class Impl;

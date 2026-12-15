@@ -10,11 +10,67 @@
 #include <memory>
 
 #include <havel.h>
-#include "Game.h"
+#include "havel-lang/runtime/HavelEngine.hpp"
+#include "Game3D.h"
 #include "GameRuntime.h"
 #include "GameRuntime3D.h"
 #include "../ui/Gui.h"
 #include <GLFW/glfw3.h>
+
+namespace {
+// The Havel VM only executes bytecode when a scheduler is installed
+// (VM::execute's body lives entirely inside `if (scheduler_)`). The C API's
+// HavelState never sets one and HavelEngine keeps its VM private, so the engine
+// owns the VM itself and installs the process-wide scheduler.
+class GemGLHavelRuntime {
+public:
+    ~GemGLHavelRuntime() {
+        if (vm) {
+            vm->setScheduler(nullptr);
+            vm.reset();
+        }
+    }
+
+    bool start() {
+        try {
+            havel::HostContext ctx;
+            ctx.vm = nullptr;
+            vm = std::make_unique<havel::compiler::VM>(ctx);
+            vm->setScheduler(&havel::compiler::Scheduler::instance());
+            vm->setYieldCallback([] {
+                havel::compiler::Scheduler::instance()
+                    .wakeSleepingGoroutines();
+            });
+            return true;
+        } catch (const std::exception& e) {
+            lastError = e.what();
+            return false;
+        }
+    }
+
+    // Builds a Havel string Value on the VM heap for host-call returns.
+    havel::core::Value makeString(const std::string& s) {
+        if (!vm) throw std::runtime_error("Havel VM not initialized");
+        return havel::core::Value::makeStringId(
+            vm->heap().allocateString(s).id);
+    }
+
+    // Builds an argument Value: strings that parse as numbers cross the
+    // boundary as numbers so script arithmetic (e.g. 400 * s) keeps working.
+    havel::core::Value makeArg(const std::string& s) {
+        if (s.empty()) return makeString(s);
+        char* end = nullptr;
+        double d = std::strtod(s.c_str(), &end);
+        if (end && *end == '\0') {
+            return havel::core::Value::makeDouble(d);
+        }
+        return makeString(s);
+    }
+
+    std::unique_ptr<havel::compiler::VM> vm;
+    std::string lastError;
+};
+}
 
 class HavelScriptIntegration::Impl {
 public:
@@ -22,7 +78,7 @@ public:
         std::string name;
     };
 
-    HavelState* H = nullptr;
+    GemGLHavelRuntime runtime;
     std::string lastError;
     bool initialized = false;
     void* gameContext = nullptr;
@@ -30,31 +86,54 @@ public:
     std::vector<std::unique_ptr<FunctionCtx>> functionContexts;
 
     Impl() = default;
-    ~Impl() {
-        if (H) {
-            havel_close(H);
-        }
-    }
 };
 
 namespace {
-    int function_wrapper(HavelState* H, void* ctx) {
-        auto* fnCtx = static_cast<HavelScriptIntegration::Impl::FunctionCtx*>(ctx);
-        if (!fnCtx || !H) return HAVEL_ERR;
-
-        auto it = ((HavelScriptIntegration::Impl*)havel_getuserdata(H))->registeredFunctions.find(fnCtx->name);
-        if (it == ((HavelScriptIntegration::Impl*)havel_getuserdata(H))->registeredFunctions.end()) return HAVEL_ERR;
-
-        std::vector<std::string> args;
-        int nargs = havel_gettop(H);
-        for (int i = 0; i < nargs; i++) {
-            const char* s = havel_tostring(H, i - nargs);
-            if (s) args.push_back(s);
+    void havel_host_call(HavelScriptIntegration::Impl* impl,
+                         const std::string& name,
+                         const std::vector<std::string>& args,
+                         std::string& out) {
+        auto it = impl->registeredFunctions.find(name);
+        if (it == impl->registeredFunctions.end()) {
+            out = "";
+            return;
         }
+        out = it->second(args);
+    }
 
-        std::string result = it->second(args);
-        havel_pushstring(H, result.c_str());
-        return HAVEL_OK;
+    // Calls a script global by name with string arguments.
+    void call_named_script(HavelScriptIntegration::Impl* impl,
+                           const std::string& name,
+                           const std::vector<std::string>& args = {}) {
+        if (!impl->runtime.vm) return;
+        auto* vm = impl->runtime.vm.get();
+        havel::core::Value callee;
+        bool found = false;
+        // A script function is normally visible as a global, but the compiler
+        // also emits it into the compiled chunk (and builtins of the same name
+        // can occupy the global slot), so fall back to the chunk's own table.
+        auto& globals = vm->getGlobals();
+        auto it = globals.find(name);
+        if (it != globals.end() && !it->second.isHostFuncId()) {
+            callee = it->second;
+            found = true;
+        }
+        if (!found && vm->getMainChunk() &&
+            vm->getMainChunk()->getFunction(name)) {
+            uint32_t idx = vm->getMainChunk()->getFunctionIndex(
+                vm->getMainChunk()->getFunction(name));
+            callee = havel::core::Value::makeFunctionObjId(idx);
+            found = true;
+        }
+        if (!found) return;  // script didn't define it
+        // Free functions in the compiled chunk carry an implicit receiver in
+        // param_count, so the engine passes one empty slot plus the script's
+        // own arguments (e.g. delta time for fn update(s)).
+        std::vector<havel::core::Value> vals;
+        vals.reserve(args.size() + 1);
+        vals.push_back(havel::core::Value::makeNull());
+        for (const auto& a : args) vals.push_back(impl->runtime.makeString(a));
+        vm->callFunction(callee, vals);
     }
 }
 
@@ -75,16 +154,13 @@ bool HavelScriptIntegration::initialize() {
     }
 
     try {
-        impl->H = havel_newstate();
-        if (!impl->H) {
-            impl->lastError = "Failed to create Havel state";
+        if (!impl->runtime.start()) {
+            impl->lastError = "Failed to create Havel VM: " + impl->runtime.lastError;
             return false;
         }
-        
-        havel_setuserdata(impl->H, (void*)impl.get());
-        
+
         impl->initialized = true;
-        std::cout << "[Havel] Scripting engine initialized (C API mode)" << std::endl;
+        std::cout << "[Havel] Scripting engine initialized" << std::endl;
         return true;
     } catch (const std::exception& e) {
         impl->lastError = std::string("Failed to initialize Havel: ") + e.what();
@@ -98,66 +174,58 @@ bool HavelScriptIntegration::isInitialized() const {
 }
 
 bool HavelScriptIntegration::executeString(const std::string& code, const std::string& sourceName) {
-    if (!impl->initialized || !impl->H) {
+    if (!impl->initialized) {
         impl->lastError = "Havel not initialized";
         return false;
     }
 
-    int result = havel_loadstring(impl->H, code.c_str(), sourceName.c_str());
-    if (result != 0) {
-        impl->lastError = "Script execution failed";
+    havel::compiler::PipelineOptions options;
+    options.compile_unit_name = sourceName;
+    options.vm_override = impl->runtime.vm.get();
+
+    try {
+        auto result = havel::compiler::runBytecodePipeline(code, "__main__", options);
+        (void)result;
+        return true;
+    } catch (const std::exception& e) {
+        impl->lastError = e.what();
         std::cerr << "[Havel] Execution error in " << sourceName << ": " << impl->lastError << std::endl;
         return false;
     }
-
-    return true;
 }
 
 bool HavelScriptIntegration::executeFile(const std::string& filepath) {
-    if (!impl->initialized || !impl->H) {
-        impl->lastError = "Havel not initialized";
-        return false;
-    }
-
-    int result = havel_loadfile(impl->H, filepath.c_str());
-    if (result != 0) {
-        impl->lastError = "File load/execution failed: " + std::string(havel_errmsg(impl->H));
+    std::ifstream in(filepath);
+    if (!in) {
+        impl->lastError = "cannot open file: " + filepath;
         std::cerr << "[Havel] Error in file: " << filepath << " - " << impl->lastError << std::endl;
         return false;
     }
-
-    return true;
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    return executeString(buffer.str(), filepath);
 }
 
-bool HavelScriptIntegration::callFunction(const std::string& functionName, 
+bool HavelScriptIntegration::callFunction(const std::string& functionName,
                       const std::vector<std::string>& args) {
-    if (!impl->initialized || !impl->H) {
+    if (!impl->initialized) {
         impl->lastError = "Havel not initialized";
         return false;
     }
 
     try {
-        if (!havel_hasglobal(impl->H, functionName.c_str())) {
-            std::cerr << "[DEBUG] Function '" << functionName << "' not defined in script, skipping" << std::endl;
+        auto& globals = impl->runtime.vm->getGlobals();
+        auto it = globals.find(functionName);
+        if (it == globals.end()) {
+            impl->lastError = "function not defined: " + functionName;
             return false;
         }
-
-        havel_getglobal(impl->H, functionName.c_str());
-        
-        for (const auto& arg : args) {
-            havel_pushstring(impl->H, arg.c_str());
-        }
-        
-        int result = havel_pcall(impl->H, (int)args.size(), 1, 0);
-        
-        if (result == HAVEL_ERR) {
-            impl->lastError = havel_errmsg(impl->H);
-            std::cerr << "[DEBUG] Function '" << functionName << "' error: " << impl->lastError << std::endl;
-            return false;
-        }
-        
-        havel_pop(impl->H, 1);
-        
+        std::vector<havel::core::Value> vals;
+        vals.reserve(args.size() + 1);
+        vals.push_back(havel::core::Value::makeNull());
+        for (const auto& a : args) vals.push_back(impl->runtime.makeString(a));
+        impl->runtime.vm->callFunction(it->second, vals);
+        impl->lastError.clear();
         return true;
     } catch (const std::exception& e) {
         impl->lastError = e.what();
@@ -172,35 +240,41 @@ std::string HavelScriptIntegration::getLastError() const {
 
 void HavelScriptIntegration::registerFunction(const std::string& name,
     std::function<std::string(const std::vector<std::string>&)> fn) {
-    if (!impl->initialized || !impl->H) {
+    if (!impl->initialized) {
         std::cerr << "[Havel] Cannot register function '" << name << "': Havel not initialized" << std::endl;
         return;
     }
 
-    impl->registeredFunctions[name] = fn;
+    impl->registeredFunctions[name] = std::move(fn);
 
-    auto fnCtx = std::make_unique<Impl::FunctionCtx>();
-    fnCtx->name = name;
-    Impl::FunctionCtx* rawCtx = fnCtx.get();
-    impl->functionContexts.push_back(std::move(fnCtx));
-
-    // havel_pushcfunction_with_ctx now pushes the HostFuncId Value to H->stack
-    havel_pushcfunction_with_ctx(impl->H, function_wrapper, rawCtx, name.c_str());
-    havel_setglobal(impl->H, name.c_str());
+    // Arguments cross the boundary as strings and values come back as strings,
+    // matching how the .hv scripts call these host bindings.
+    Impl* implPtr = impl.get();
+    const std::string boundName = name;
+    impl->runtime.vm->registerHostFunction(name,
+        [implPtr, boundName](const std::vector<havel::core::Value>& args)
+            -> havel::core::Value {
+            std::vector<std::string> strings;
+            strings.reserve(args.size());
+            for (const auto& a : args) {
+                strings.push_back(implPtr->runtime.vm->resolveStringKey(a));
+            }
+            std::string out;
+            havel_host_call(implPtr, boundName, strings, out);
+            return implPtr->runtime.makeString(out);
+        });
 }
 
-void HavelScriptIntegration::setGameEngineContext(void* gameEngine) {
-    impl->gameContext = gameEngine;
+void HavelScriptIntegration::setGameContext(void* game) {
+    impl->gameContext = game;
 }
 
 void HavelScriptIntegration::shutdown() {
     if (!impl->initialized) return;
-    
-    if (impl->H) {
-        havel_close(impl->H);
-        impl->H = nullptr;
-    }
-    
+
+    impl->registeredFunctions.clear();
+    impl->functionContexts.clear();
+    impl->runtime.vm.reset();
     impl->initialized = false;
     std::cout << "[Havel] Scripting engine shutdown" << std::endl;
 }
@@ -210,6 +284,26 @@ bool HavelScriptIntegration::reload(const std::string& filepath) {
     shutdown();
     if (!initialize()) return false;
     return executeFile(filepath);
+}
+
+bool HavelScriptIntegration::runRuntime(bool is3D) {
+    if (!impl->initialized) {
+        std::cerr << "[Havel] runtime not initialized" << std::endl;
+        return false;
+    }
+    const std::string binding = is3D ? "runtime_run3d" : "runtime_run";
+    auto it = impl->registeredFunctions.find(binding);
+    if (it == impl->registeredFunctions.end()) {
+        std::cerr << "[Havel] binding '" << binding << "' not registered" << std::endl;
+        return false;
+    }
+    try {
+        std::string result = it->second(std::vector<std::string>{});
+        return result != "error";
+    } catch (const std::exception& e) {
+        std::cerr << "[Havel] " << binding << " failed: " << e.what() << std::endl;
+        return false;
+    }
 }
 
 void HavelScriptIntegration::registerDefaultBindings() {
@@ -232,19 +326,22 @@ void HavelScriptIntegration::registerDefaultBindings() {
 
     registerFunction("get_level", [this](const std::vector<std::string>&) {
         if (impl->gameContext) {
-            auto* game = static_cast<Game*>(impl->gameContext);
-            return std::to_string(game->Level);
+            auto* game = static_cast<Game3D*>(impl->gameContext);
+            return game->useSolarSystemScene ? std::string("solar-system")
+                                             : std::string("models");
         }
         return std::string("0");
     });
 
     registerFunction("set_level", [this](const std::vector<std::string>& args) {
         if (!impl->gameContext || args.empty()) return std::string("error: missing level number");
-        auto* game = static_cast<Game*>(impl->gameContext);
+        auto* game = static_cast<Game3D*>(impl->gameContext);
         try {
             int lvl = std::stoi(args[0]);
-            if (lvl >= 0 && lvl < (int)game->Levels.size()) {
-                game->Level = lvl;
+            // Levels map onto the two scene kinds the engine ships: 0 = solar
+            // system, 1 = model viewer. Anything else is rejected by the script.
+            if (lvl == 0 || lvl == 1) {
+                game->useSolarSystemScene = (lvl == 0);
                 return std::string("ok");
             }
         } catch (...) {}
@@ -253,9 +350,7 @@ void HavelScriptIntegration::registerDefaultBindings() {
 
     registerFunction("reset_game", [this](const std::vector<std::string>&) {
         if (impl->gameContext) {
-            auto* game = static_cast<Game*>(impl->gameContext);
-            game->ResetPlayer();
-            game->ResetLevel();
+            static_cast<Game3D*>(impl->gameContext)->reset();
             return std::string("ok");
         }
         return std::string("error: no game context");
@@ -263,8 +358,13 @@ void HavelScriptIntegration::registerDefaultBindings() {
 
     registerFunction("get_window_size", [this](const std::vector<std::string>&) {
         if (impl->gameContext) {
-            auto* game = static_cast<Game*>(impl->gameContext);
-            return std::to_string(game->Width) + " " + std::to_string(game->Height);
+            auto* game = static_cast<Game3D*>(impl->gameContext);
+            GLFWwindow* window = glfwGetCurrentContext();
+            if (!window) return std::string("0 0");
+            int width = 0, height = 0;
+            glfwGetWindowSize(window, &width, &height);
+            (void)game;
+            return std::to_string(width) + " " + std::to_string(height);
         }
         return std::string("0 0");
     });
@@ -317,9 +417,6 @@ void HavelScriptIntegration::registerRuntimeBindings(GameRuntime* rt) {
         else if (k == "a" || k == "A") key = GLFW_KEY_A; else if (k == "d" || k == "D") key = GLFW_KEY_D;
         else if (k == "space") key = GLFW_KEY_SPACE; else if (k == "enter") key = GLFW_KEY_ENTER;
         bool pressed = rt->keyDown(key);
-        static int frameCnt = 0;
-        if (k == "w" && frameCnt++ % 30 == 0)
-            std::cerr << "[DEBUG] key_down(w) = " << pressed << std::endl;
         return pressed ? std::string("1") : std::string("0");
     });
 
@@ -369,15 +466,22 @@ void HavelScriptIntegration::registerRuntimeBindings(GameRuntime* rt) {
         std::string updateFn = a.size() > 2 ? a[2] : "update";
         std::string renderFn = a.size() > 3 ? a[3] : "render";
 
-        havel_call_named_function(impl->H, initFn.c_str());
+        call_named_script(impl.get(), initFn.c_str());
 
         while (!rt->shouldClose()) {
             rt->beginFrame();
-            havel_call_named_function(impl->H, inputFn.c_str());
-            havel_call_named_function(impl->H, updateFn.c_str());
+            call_named_script(impl.get(), inputFn.c_str());
+            // Scripts take the frame delta: fn update(s)
+            const float dt2d = rt->delta();
+            if (dt2d > 0.0f) {
+                call_named_script(impl.get(), updateFn.c_str(),
+                                  {std::to_string(dt2d)});
+            } else {
+                call_named_script(impl.get(), updateFn.c_str());
+            }
             for (int i = 0; i < rt->gameObjectCount(); i++)
                 rt->draw(i);
-            havel_call_named_function(impl->H, renderFn.c_str());
+            call_named_script(impl.get(), renderFn.c_str());
             rt->endFrame();
         }
         return std::string("done");
@@ -518,13 +622,20 @@ void HavelScriptIntegration::registerRuntime3DBindings(GameRuntime3D* rt3d) {
         std::string inputFn = a.size() > 1 ? a[1] : "input";
         std::string updateFn = a.size() > 2 ? a[2] : "update";
         std::string renderFn = a.size() > 3 ? a[3] : "render";
-        havel_call_named_function(impl->H, initFn.c_str());
+        call_named_script(impl.get(), initFn.c_str());
         while (!rt3d->shouldClose()) {
             rt3d->beginFrame();
-            havel_call_named_function(impl->H, inputFn.c_str());
-            havel_call_named_function(impl->H, updateFn.c_str());
+            call_named_script(impl.get(), inputFn.c_str());
+            // Scripts take the frame delta: fn update(s)
+            const float dt3d = rt3d->delta();
+            if (dt3d > 0.0f) {
+                call_named_script(impl.get(), updateFn.c_str(),
+                                  {std::to_string(dt3d)});
+            } else {
+                call_named_script(impl.get(), updateFn.c_str());
+            }
             Gui::Start();
-            havel_call_named_function(impl->H, renderFn.c_str());
+            call_named_script(impl.get(), renderFn.c_str());
             Gui::Render();
             rt3d->endFrame();
         }

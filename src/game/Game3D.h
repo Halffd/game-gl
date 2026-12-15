@@ -26,7 +26,10 @@ public:
     ~Game3D();
     void init();
     void run();
-    
+    // Drops the active scene and rebuilds it from the current scene kind
+    // (solar system or model viewer). Safe to call between frames.
+    void reset();
+
 private:
     void processInput();
     void mouse_callback(double xpos, double ypos);

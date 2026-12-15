@@ -10,6 +10,11 @@ void Scene::AddObject(std::shared_ptr<SceneObject> object) {
     objects.emplace_back(object);
 }
 
+void Scene::clear() {
+    entities.clear();
+    objects.clear();
+}
+
 void Scene::update(float dt) {
     for (auto& entity : entities) {
         for (auto& component : entity->getComponents()) {
