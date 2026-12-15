@@ -126,13 +126,12 @@ namespace {
             found = true;
         }
         if (!found) return;  // script didn't define it
-        // Free functions in the compiled chunk carry an implicit receiver in
-        // param_count, so the engine passes one empty slot plus the script's
-        // own arguments (e.g. delta time for fn update(s)).
+        // A free function's param_count is exactly its declared parameters,
+        // so pass one slot per argument (e.g. the delta time for fn update(s)).
+        // Verified: fn update(s) receives the numeric delta in s.
         std::vector<havel::core::Value> vals;
-        vals.reserve(args.size() + 1);
-        vals.push_back(havel::core::Value::makeNull());
-        for (const auto& a : args) vals.push_back(impl->runtime.makeString(a));
+        vals.reserve(args.size());
+        for (const auto& a : args) vals.push_back(impl->runtime.makeArg(a));
         vm->callFunction(callee, vals);
     }
 }
@@ -221,9 +220,8 @@ bool HavelScriptIntegration::callFunction(const std::string& functionName,
             return false;
         }
         std::vector<havel::core::Value> vals;
-        vals.reserve(args.size() + 1);
-        vals.push_back(havel::core::Value::makeNull());
-        for (const auto& a : args) vals.push_back(impl->runtime.makeString(a));
+        vals.reserve(args.size());
+        for (const auto& a : args) vals.push_back(impl->runtime.makeArg(a));
         impl->runtime.vm->callFunction(it->second, vals);
         impl->lastError.clear();
         return true;
@@ -261,7 +259,10 @@ void HavelScriptIntegration::registerFunction(const std::string& name,
             }
             std::string out;
             havel_host_call(implPtr, boundName, strings, out);
-            return implPtr->runtime.makeString(out);
+            // Host bindings are string-typed on both sides, but scripts do
+            // arithmetic on numeric results (e.g. 400 * delta()), so values
+            // that parse as numbers cross back as numbers.
+            return implPtr->runtime.makeArg(out);
         });
 }
 
