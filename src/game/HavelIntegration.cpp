@@ -11,7 +11,7 @@
 
 #include <havel.h>
 #include "havel-lang/runtime/HavelEngine.hpp"
-#include "Game3D.h"
+#include "../demos/Game3D.h"
 #include "GameRuntime.h"
 #include "GameRuntime3D.h"
 #include "../ui/Gui.h"

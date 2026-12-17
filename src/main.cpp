@@ -1,4 +1,4 @@
-#include "game/Game3D.h"
+#include "Game3D.h"
 #include "game/GameRuntime.h"
 #include "game/GameRuntime3D.h"
 #include "game/HavelIntegration.h"
@@ -54,21 +54,21 @@ int main(int argc, char *argv[]) {
   if (mode == "pong") {
     GameRuntime rt;
     if (rt.initWindow("Pong", 800, 600))
-      runScriptGame(havel, &rt, "scripts/pong.hv");
+      runScriptGame(havel, &rt, "demos/pong.hv");
     return 0;
   }
 
   if (mode == "snake") {
     GameRuntime rt;
     if (rt.initWindow("Snake", 600, 600))
-      runScriptGame(havel, &rt, "scripts/snake.hv");
+      runScriptGame(havel, &rt, "demos/snake.hv");
     return 0;
   }
 
   if (mode == "fps") {
     GameRuntime3D rt3d;
     if (rt3d.initWindow("FPS", 1024, 768))
-      runScriptGame3D(havel, &rt3d, "scripts/fps.hv");
+      runScriptGame3D(havel, &rt3d, "demos/fps.hv");
     return 0;
   }
 

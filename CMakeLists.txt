@@ -46,6 +46,7 @@ file(GLOB_RECURSE SOURCE_FILES
     src/util/*.cpp
     src/effects/*.cpp
     src/asset/*.cpp
+    demos/*.cpp
 )
 
 # ==============================================================================
@@ -168,6 +169,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_SOURCE_DIR}/include_libs/imgui/backends
     ${CMAKE_SOURCE_DIR}/include_libs/imgui/misc/cpp
     ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/demos
     $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_ROOT}/src>
     $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_ROOT}/include>
     $<$<BOOL:${ENABLE_HAVEL_LANG}>:${HAVEL_ROOT}/src/havel-lang>
