@@ -11,6 +11,7 @@
 #include "render/Model.h"
 #include "render/primitives/PrimitiveShapes.h"
 #include "render/Framebuffer.hpp"
+#include "ui/SceneOutliner.h"
 #include "render/primitives/2d/2D.hpp"
 #include "render/objects/Mirror.h"
 #include "render/space/CelestialBody.h"
@@ -82,6 +83,10 @@ public:
     bool m_showMirror = false;
     bool useSolarSystemScene;
 
+    // Unreal-style editor panel for selecting/hiding scene objects.
+    bool showSceneOutliner = false;
+    SceneOutliner m_sceneOutliner;
+
     std::shared_ptr<m3D::Mesh> sphereMesh;
     Shader planetShader;  // Shader for rendering planets with gradients
 
@@ -108,9 +113,4 @@ private:
     int fps = 0;
     float avgFrameTime = 0.0f;
     std::vector<float> frameTimes;
-
-    // TEMP DIAGNOSTIC: frames remaining for the FBO/back-buffer readback probe.
-    int fboProbeFrames = 0;
-    // TEMP DIAGNOSTIC: proves the run() loop is actually entered.
-    int loopEntryFrames = 0;
 };

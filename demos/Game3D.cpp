@@ -15,6 +15,7 @@
 
 #include "render/ReflectionRenderer.h"
 #include <random>
+#include <cstdlib>
 
 const unsigned SCREEN_WIDTH = 1600;
 const unsigned SCREEN_HEIGHT = 900;
@@ -22,15 +23,6 @@ const unsigned SCREEN_HEIGHT = 900;
 // callbacks
 static void framebufferSizeCallback([[maybe_unused]] GLFWwindow *window,
                                     int width, int height);
-
-// TEMP DIAGNOSTIC: binary PPM writer for the FBO readback probe.
-static void writePPM(const char *path, const unsigned char *rgb, int w,
-                     int h) {
-  std::ofstream f(path, std::ios::binary);
-  if (!f) return;
-  f << "P6\n" << w << " " << h << "\n255\n";
-  f.write(reinterpret_cast<const char *>(rgb), (std::streamsize)w * h * 3);
-}
 
 Game3D::Game3D()
     : camera(glm::vec3(0.0f, 20.0f, 30.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f,
@@ -249,13 +241,6 @@ void Game3D::run() {
   lastFrame = static_cast<float>(glfwGetTime());
 
   while (!glfwWindowShouldClose(window)) {
-    // TEMP DIAGNOSTIC: proves loop entry independent of the readback probe.
-    if (loopEntryFrames < 4) {
-      std::fprintf(stderr, "[loopentry] frame=%d shouldClose=%d\n",
-                   loopEntryFrames,
-                   (int)glfwWindowShouldClose(window));
-      loopEntryFrames++;
-    }
     // Timing
     float currentFrame = static_cast<float>(glfwGetTime());
     deltaTime = currentFrame - lastFrame;
@@ -445,9 +430,15 @@ void Game3D::run() {
         if (ImGui::MenuItem("Reflection Controls")) {
           showReflectionControls = !showReflectionControls;
         }
+        ImGui::MenuItem("Scene Outliner", nullptr, &showSceneOutliner);
         ImGui::EndMenu();
       }
       ImGui::EndMainMenuBar();
+    }
+
+    // Unreal-style scene outliner: object tree, selection, transforms.
+    if (showSceneOutliner) {
+      m_sceneOutliner.draw(&showSceneOutliner, scene);
     }
 
     // Additional reflection controls window
@@ -466,36 +457,6 @@ void Game3D::run() {
     }
 
     Gui::Render();
-
-    // TEMP DIAGNOSTIC (fbo probe): read back the scene FBO after the screen
-    // pass and the default framebuffer after the swap, to distinguish a black
-    // scene from a failed screen-pass blit. Writes one PPM per path on the
-    // first N frames, then is inert.
-    if (fboProbeFrames < 4) {
-      static int fboProbeShaderId = -1;
-      if (fboProbeShaderId < 0) fboProbeShaderId = m_postProcessShader->ID;
-      const int w = (int)m_framebufferSize.x, h = (int)m_framebufferSize.y;
-      std::vector<unsigned char> px((size_t)w * h * 3);
-      // 1) FBO color attachment (what the screen pass should sample)
-      m_framebuffer->bind();
-      glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
-      m_framebuffer->unbind();
-      char p1[256];
-      snprintf(p1, sizeof(p1), "/tmp/fboprobe_fbo_%d.ppm", fboProbeFrames);
-      writePPM(p1, px.data(), w, h);
-      // 2) default framebuffer (root window / what Xvfb captures)
-      glReadBuffer(GL_BACK);
-      glReadPixels(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, GL_RGB, GL_UNSIGNED_BYTE,
-                   px.data());
-      char p2[256];
-      snprintf(p2, sizeof(p2), "/tmp/fboprobe_back_%d.ppm", fboProbeFrames);
-      writePPM(p2, px.data(), SCREEN_WIDTH, SCREEN_HEIGHT);
-      // 3) report the shader in use so a failed link can't be mistaken for
-      //    a black scene
-      std::fprintf(stderr, "[fboprobe] frame=%d fbo=%dx%d ppShader=%d\n",
-                   fboProbeFrames, w, h, fboProbeShaderId);
-      fboProbeFrames++;
-    }
 
     glfwSwapBuffers(window);
     glfwPollEvents();
@@ -521,6 +482,24 @@ void Game3D::processInput() {
     showPerformanceOverlay = !showPerformanceOverlay;
     std::cout << "Performance overlay: "
               << (showPerformanceOverlay ? "ON" : "OFF") << std::endl;
+  }
+
+  static bool outlinerToggle = false;
+  if (toggleKey(GLFW_KEY_F2, outlinerToggle)) {
+    showSceneOutliner = !showSceneOutliner;
+    std::cout << "Scene Outliner: "
+              << (showSceneOutliner ? "ON" : "OFF") << std::endl;
+  }
+
+  // Debug/automation hook: GEMGL_OUTLINER=1 opens the panel without input.
+  static bool outlinerEnvChecked = false;
+  if (!outlinerEnvChecked) {
+    outlinerEnvChecked = true;
+    const char* openOutliner = std::getenv("GEMGL_OUTLINER");
+    if (openOutliner && std::string(openOutliner) != "0") {
+      showSceneOutliner = true;
+      std::cout << "Scene Outliner: ON (GEMGL_OUTLINER)" << std::endl;
+    }
   }
 
   if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
